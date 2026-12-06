@@ -14,10 +14,10 @@ st.set_page_config(
 )
 
 st.title("📐 Solucionador de Programación Lineal y Optimización")
-st.caption("Método Simplex Revisado · Simplex Tabular · Dualidad y Holguras Complementarias · Dual Simplex · Sensibilidad · Metas")
+st.caption("Simplex Estándar · M Grande · Dos Fases · Simplex Revisado · Dualidad · Sensibilidad Completa · Metas")
 
 # ==============================================================================
-# UTILIDADES DE FRACCIONES EXACTAS Y FORMATEO LATEX
+# UTILIDADES DE FRACCIONES EXACTAS, EXPRESIONES M Y LATEX
 # ==============================================================================
 def to_frac(val):
     if val is None or (isinstance(val, float) and np.isnan(val)):
@@ -50,6 +50,16 @@ def fmt_m_expr(m_coef, const_coef):
         return m_str
     return f"{m_str} + {fmt_frac(b_c)}" if b_c > 0 else f"{m_str} - {fmt_frac(abs(b_c))}"
 
+def fmt_m_latex(m_coef, const_coef):
+    m_c = to_frac(m_coef)
+    b_c = to_frac(const_coef)
+    if m_c == 0:
+        return fmt_latex_frac(b_c)
+    m_str = "M" if m_c == 1 else ("-M" if m_c == -1 else f"{fmt_latex_frac(m_c)}M")
+    if b_c == 0:
+        return m_str
+    return f"{m_str} + {fmt_latex_frac(b_c)}" if b_c > 0 else f"{m_str} - {fmt_latex_frac(abs(b_c))}"
+
 def mat_to_latex(M):
     rows = [" & ".join(fmt_latex_frac(x) for x in r) for r in M]
     return r"\begin{pmatrix} " + r" \\ ".join(rows) + r" \end{pmatrix}"
@@ -59,6 +69,9 @@ def vec_col_to_latex(v):
 
 def vec_row_to_latex(v):
     return r"\begin{pmatrix} " + " & ".join(fmt_latex_frac(x) for x in v) + r" \end{pmatrix}"
+
+def vec_row_m_to_latex(v_pairs):
+    return r"\begin{pmatrix} " + " & ".join(fmt_m_latex(m_c, b_c) for m_c, b_c in v_pairs) + r" \end{pmatrix}"
 
 def str_vec_col_to_latex(names):
     return r"\begin{pmatrix} " + r" \\ ".join(names) + r" \end{pmatrix}"
@@ -73,6 +86,27 @@ def mat_vec_mul(A, v):
 
 def vec_mat_mul(v, A):
     return [sum(v[i] * A[i][j] for i in range(len(v))) for j in range(len(A[0]))]
+
+def mat_inv_exact(M):
+    """Inversa exacta de una matriz cuadrada sobre Fraction (Gauss-Jordan)."""
+    n = len(M)
+    aug = [list(M[i]) + [Fraction(1) if i == j else Fraction(0) for j in range(n)] for i in range(n)]
+    for col in range(n):
+        piv_row = None
+        for r in range(col, n):
+            if aug[r][col] != 0:
+                piv_row = r
+                break
+        if piv_row is None:
+            return None
+        aug[col], aug[piv_row] = aug[piv_row], aug[col]
+        piv = aug[col][col]
+        aug[col] = [x / piv for x in aug[col]]
+        for r in range(n):
+            if r != col and aug[r][col] != 0:
+                fac = aug[r][col]
+                aug[r] = [aug[r][j] - fac * aug[col][j] for j in range(2 * n)]
+    return [row[n:] for row in aug]
 
 def render_modelo_latex(obj_type, c_o, A_o, sig_o, b_o, vs_o):
     obj_str = r"\max" if obj_type == "Maximizar" else r"\min"
@@ -119,7 +153,7 @@ def render_modelo_latex(obj_type, c_o, A_o, sig_o, b_o, vs_o):
     st.latex(latex_block)
 
 # ==============================================================================
-# PREPROCESAMIENTO UNIVERSAL DEL MODELO (ESTÁNDAR Y AMPLIADA)
+# PREPROCESAMIENTO UNIVERSAL DEL MODELO
 # ==============================================================================
 def preparar_modelo_universal(obj_type, c_orig, A_orig, signos_orig, b_orig, var_signs):
     m = len(A_orig)
@@ -234,9 +268,9 @@ def preparar_modelo_universal(obj_type, c_orig, A_orig, signos_orig, b_orig, var
     }
 
 # ==============================================================================
-# MOTOR 1: SIMPLEX REVISADO (CON BLINDAJE CONTRA FILAS REDUNDANTES Y CICLOS)
+# MOTOR 1A: SIMPLEX REVISADO ESTÁNDAR Y DOS FASES REVISADO
 # ==============================================================================
-def resolver_simplex_revisado(prep, variante="Dos Fases Revisado"):
+def resolver_simplex_revisado_2fases(prep):
     m = prep["m"]
     is_max = prep["is_max"]
     b_std = prep["b_std"]
@@ -281,11 +315,11 @@ def resolver_simplex_revisado(prep, variante="Dos Fases Revisado"):
                 "is_max": is_max_fase,
                 "base_names": [names_list[i] for i in base_idx],
                 "nb_names": [names_list[j] for j in nb_idx],
-                "c_B": list(c_B),
+                "c_B": [(Fraction(0), x) for x in c_B],
                 "B_inv": [list(r) for r in B_inv_curr],
                 "x_B": list(x_B),
-                "z_val": z_val,
-                "zj_cj_nb": list(zj_cj_nb),
+                "z_val": (Fraction(0), z_val),
+                "zj_cj_nb": [(Fraction(0), x) for x in zj_cj_nb],
                 "status": "iterando"
             }
 
@@ -353,66 +387,46 @@ def resolver_simplex_revisado(prep, variante="Dos Fases Revisado"):
     A_f2 = [list(r) for r in A_std]
     names_f2 = list(var_names)
 
-    if variante == "M Grande Revisado" and necesita_art:
-        M_BIG = Fraction(100000)
-        c_m = list(c_std) + [(-M_BIG if is_max else M_BIG) for _ in art_indices]
-        st_m, base_indices, B_inv, x_B_opt, _ = correr_fase_rev(
-            1, is_max, c_m, A_amp, all_names_amp, base_indices, B_inv
+    if necesita_art:
+        c_f1 = [Fraction(0)] * len(var_names) + [Fraction(1)] * len(art_indices)
+        st_f1, base_indices, B_inv, _, w_val = correr_fase_rev(
+            1, False, c_f1, A_amp, all_names_amp, base_indices, B_inv
         )
-        if st_m == "no_acotada":
-            return {"estado": "no_acotada", "historial": historial, "necesita_fase1": False}
-        for r, idx_b in enumerate(base_indices):
-            if idx_b in art_indices and x_B_opt[r] > 0:
-                return {"estado": "no_factible", "historial": historial, "w_val": x_B_opt[r], "necesita_fase1": False}
-        c_f2 = c_m
-        A_f2 = A_amp
-        names_f2 = all_names_amp
-        c_B_opt = [c_f2[i] for i in base_indices]
-        cB_Binv_opt = vec_mat_mul(c_B_opt, B_inv)
-        z_opt = sum(c_std[base_indices[r]] * x_B_opt[r] for r in range(m) if base_indices[r] < len(var_names))
-    else:
-        if necesita_art:
-            c_f1 = [Fraction(0)] * len(var_names) + [Fraction(1)] * len(art_indices)
-            st_f1, base_indices, B_inv, x_B_f1, w_val = correr_fase_rev(
-                1, False, c_f1, A_amp, all_names_amp, base_indices, B_inv
-            )
-            if w_val > 0:
-                return {"estado": "no_factible", "historial": historial, "w_val": w_val, "necesita_fase1": True}
+        if w_val > 0:
+            return {"estado": "no_factible", "historial": historial, "w_val": w_val, "necesita_fase1": True}
 
-            # Manejo de artificiales degeneradas (w = 0) y restricciones redundantes
-            for r in range(m):
-                if base_indices[r] in art_indices:
-                    reemplazada = False
-                    for j in range(len(var_names)):
-                        if j not in base_indices:
-                            col_a = [A_amp[row][j] for row in range(m)]
-                            y_v = mat_vec_mul(B_inv, col_a)
-                            if y_v[r] != 0:
-                                piv = y_v[r]
-                                E_m = [[Fraction(1) if row == col else Fraction(0) for col in range(m)] for row in range(m)]
-                                for row in range(m):
-                                    E_m[row][r] = (Fraction(1) / piv) if row == r else (-y_v[row] / piv)
-                                B_inv = mat_mul(E_m, B_inv)
-                                base_indices[r] = j
-                                reemplazada = True
-                                break
-                    if not reemplazada:
-                        # Fila linealmente dependiente/redundante: se conserva artificial con costo 0 en Fase 2
-                        idx_art = base_indices[r]
-                        while len(c_f2) <= idx_art:
-                            c_f2.append(Fraction(0))
-                            names_f2.append(all_names_amp[len(names_f2)])
-                            for row_idx in range(m):
-                                A_f2[row_idx].append(A_amp[row_idx][len(names_f2) - 1])
+        for r in range(m):
+            if base_indices[r] in art_indices:
+                reemplazada = False
+                for j in range(len(var_names)):
+                    if j not in base_indices:
+                        col_a = [A_amp[row][j] for row in range(m)]
+                        y_v = mat_vec_mul(B_inv, col_a)
+                        if y_v[r] != 0:
+                            piv = y_v[r]
+                            E_m = [[Fraction(1) if row == col else Fraction(0) for col in range(m)] for row in range(m)]
+                            for row in range(m):
+                                E_m[row][r] = (Fraction(1) / piv) if row == r else (-y_v[row] / piv)
+                            B_inv = mat_mul(E_m, B_inv)
+                            base_indices[r] = j
+                            reemplazada = True
+                            break
+                if not reemplazada:
+                    idx_art = base_indices[r]
+                    while len(c_f2) <= idx_art:
+                        c_f2.append(Fraction(0))
+                        names_f2.append(all_names_amp[len(names_f2)])
+                        for row_idx in range(m):
+                            A_f2[row_idx].append(A_amp[row_idx][len(names_f2) - 1])
 
-        st_f2, base_indices, B_inv, x_B_opt, z_opt = correr_fase_rev(
-            2 if necesita_art else 1, is_max, c_f2, A_f2, names_f2, base_indices, B_inv
-        )
-        if st_f2 == "no_acotada":
-            return {"estado": "no_acotada", "historial": historial, "necesita_fase1": necesita_art}
+    st_f2, base_indices, B_inv, x_B_opt, z_opt = correr_fase_rev(
+        2 if necesita_art else 1, is_max, c_f2, A_f2, names_f2, base_indices, B_inv
+    )
+    if st_f2 == "no_acotada":
+        return {"estado": "no_acotada", "historial": historial, "necesita_fase1": necesita_art}
 
-        c_B_opt = [c_f2[i] for i in base_indices]
-        cB_Binv_opt = vec_mat_mul(c_B_opt, B_inv)
+    c_B_opt = [c_f2[i] for i in base_indices]
+    cB_Binv_opt = vec_mat_mul(c_B_opt, B_inv)
 
     x_std_opt = [Fraction(0)] * len(var_names)
     for r, col_idx in enumerate(base_indices):
@@ -454,7 +468,130 @@ def resolver_simplex_revisado(prep, variante="Dos Fases Revisado"):
     }
 
 # ==============================================================================
-# MOTOR 2: SIMPLEX TABULAR (M GRANDE SIMBÓLICA aM+b Y DOS FASES TABULAR)
+# MOTOR 1B: MÉTODO DE LA M GRANDE REVISADO SIMBÓLICO (aM + b)
+# ==============================================================================
+def resolver_m_grande_revisado_simbolico(prep):
+    m = prep["m"]
+    is_max = prep["is_max"]
+    b_std = prep["b_std"]
+    var_names = prep["var_names"]
+    all_names_amp = prep["all_names_amp"]
+    art_indices = prep["art_indices"]
+    base_indices = list(prep["base_indices"])
+    A_amp = prep["A_amp"]
+    c_std = prep["c_std"]
+
+    c_m_vec = [(Fraction(0), c_std[j]) for j in range(len(var_names))]
+    for _ in art_indices:
+        c_m_vec.append((Fraction(-1) if is_max else Fraction(1), Fraction(0)))
+
+    B_inv = [[Fraction(1) if r == c else Fraction(0) for c in range(m)] for r in range(m)]
+    historial = []
+    total_cols = len(all_names_amp)
+
+    for it in range(1, 80):
+        nb_idx = [j for j in range(total_cols) if j not in base_indices]
+        c_B = [c_m_vec[i] for i in base_indices]
+        x_B = mat_vec_mul(B_inv, b_std)
+
+        z_m = sum(c_B[r][0] * x_B[r] for r in range(m))
+        z_b = sum(c_B[r][1] * x_B[r] for r in range(m))
+
+        cB_m = [x[0] for x in c_B]
+        cB_b = [x[1] for x in c_B]
+        cB_m_Binv = vec_mat_mul(cB_m, B_inv)
+        cB_b_Binv = vec_mat_mul(cB_b, B_inv)
+
+        zj_cj_nb = []
+        cand_entrada = []
+        for j in nb_idx:
+            col_a = [A_amp[r][j] for r in range(m)]
+            rc_m = sum(cB_m_Binv[r] * col_a[r] for r in range(m)) - c_m_vec[j][0]
+            rc_b = sum(cB_b_Binv[r] * col_a[r] for r in range(m)) - c_m_vec[j][1]
+            zj_cj_nb.append((rc_m, rc_b))
+            if is_max and (rc_m < 0 or (rc_m == 0 and rc_b < 0)):
+                cand_entrada.append((j, (rc_m, rc_b)))
+            elif (not is_max) and (rc_m > 0 or (rc_m == 0 and rc_b > 0)):
+                cand_entrada.append((j, (rc_m, rc_b)))
+
+        step_info = {
+            "fase": 1,
+            "iter": it,
+            "is_max": is_max,
+            "base_names": [all_names_amp[i] for i in base_indices],
+            "nb_names": [all_names_amp[j] for j in nb_idx],
+            "c_B": c_B,
+            "B_inv": [list(r) for r in B_inv],
+            "x_B": list(x_B),
+            "z_val": (z_m, z_b),
+            "zj_cj_nb": zj_cj_nb,
+            "status": "iterando"
+        }
+
+        if not cand_entrada:
+            step_info["status"] = "optimo_fase"
+            historial.append(step_info)
+            for r, b_col in enumerate(base_indices):
+                if b_col in art_indices and x_B[r] > 0:
+                    return {"estado": "no_factible", "historial": historial, "w_val": x_B[r], "necesita_fase1": False}
+            return {"estado": "optimo", "historial": historial, "z_opt": z_b, "base_opt": base_indices, "B_inv_opt": B_inv, "x_B_opt": x_B}
+
+        best_val = min(v for _, v in cand_entrada) if is_max else max(v for _, v in cand_entrada)
+        enter_col = min(j for j, v in cand_entrada if v == best_val)
+        step_info["enter_name"] = all_names_amp[enter_col]
+
+        a_enter = [A_amp[r][enter_col] for r in range(m)]
+        y_vec = mat_vec_mul(B_inv, a_enter)
+        step_info["y_vec"] = list(y_vec)
+
+        thetas = []
+        theta_strs = []
+        for r in range(m):
+            if y_vec[r] > 0:
+                th = x_B[r] / y_vec[r]
+                thetas.append((r, th))
+                theta_strs.append(rf"\frac{{{fmt_latex_frac(x_B[r])}}}{{{fmt_latex_frac(y_vec[r])}}}")
+            else:
+                theta_strs.append("-")
+        step_info["theta_strs"] = theta_strs
+
+        if not thetas:
+            step_info["status"] = "no_acotada"
+            historial.append(step_info)
+            return {"estado": "no_acotada", "historial": historial, "necesita_fase1": False}
+
+        min_th = min(th for _, th in thetas)
+        tied_rows = [r for r, th in thetas if th == min_th]
+        art_tied = [r for r in tied_rows if base_indices[r] in art_indices]
+        leave_row = art_tied[0] if art_tied else min(tied_rows, key=lambda r: base_indices[r])
+
+        step_info["theta_min"] = min_th
+        step_info["leave_name"] = all_names_amp[base_indices[leave_row]]
+        step_info["leave_row"] = leave_row + 1
+        step_info["pivote"] = y_vec[leave_row]
+
+        piv = y_vec[leave_row]
+        e_col = [(Fraction(1) / piv) if r == leave_row else (-y_vec[r] / piv) for r in range(m)]
+        E_mat = [[Fraction(1) if r == c else Fraction(0) for c in range(m)] for r in range(m)]
+        for r in range(m):
+            E_mat[r][leave_row] = e_col[r]
+
+        B_inv_next = mat_mul(E_mat, B_inv)
+        base_next = list(base_indices)
+        base_next[leave_row] = enter_col
+
+        step_info["e_col"] = e_col
+        step_info["E_mat"] = E_mat
+        step_info["B_inv_next"] = B_inv_next
+        historial.append(step_info)
+
+        base_indices = base_next
+        B_inv = B_inv_next
+
+    return {"estado": "max_iter", "historial": historial}
+
+# ==============================================================================
+# MOTOR 2: SIMPLEX TABULAR (ESTÁNDAR, M GRANDE SIMBÓLICA aM+b Y DOS FASES TABULAR)
 # ==============================================================================
 def resolver_simplex_tabular(prep, metodo_tab="M Grande Tabular (aM + b)"):
     m = prep["m"]
@@ -749,7 +886,7 @@ def resolver_dual_simplex(obj_type, c_orig, A_orig, signos_orig, b_orig):
     if not opt_inicial:
         return {
             "valido": False,
-            "mensaje": "Este modelo no cumple optimalidad dual inicial (z_j - c_j debe ser >= 0 en Maximizar o <= 0 en Minimizar). Usa Simplex Revisado / Dos Fases."
+            "mensaje": "Este modelo no cumple optimalidad dual inicial (z_j - c_j debe ser >= 0 en Maximizar o <= 0 en Minimizar). Usa M Grande o Dos Fases."
         }
 
     pasos_ds = []
@@ -814,7 +951,7 @@ def resolver_dual_simplex(obj_type, c_orig, A_orig, signos_orig, b_orig):
     return {"valido": True, "estado": "optimo", "pasos": pasos_ds, "z_opt": sol_z}
 
 # ==============================================================================
-# MOTOR 4: PROGRAMACIÓN DE METAS (SOPORTA RESTRICCIONES <=, >=, =)
+# MOTOR 4: PROGRAMACIÓN DE METAS
 # ==============================================================================
 def resolver_programacion_metas(n_vars, metas_data, estruc_data):
     m_metas = len(metas_data)
@@ -825,7 +962,6 @@ def resolver_programacion_metas(n_vars, metas_data, estruc_data):
     for i in range(m_metas):
         var_names.extend([f"d_{i+1}^-", f"d_{i+1}^+"])
 
-    # Preparar columnas de holgura/exceso/artificiales para restricciones estructurales
     est_parsed = []
     art_est_cols = []
     for k, est in enumerate(estruc_data):
@@ -885,7 +1021,6 @@ def resolver_programacion_metas(n_vars, metas_data, estruc_data):
         rows.append(row)
         rhs.append(ep["b"])
 
-    # Si hay artificiales estructurales, agregamos una prioridad P_0 (máxima) para eliminarlas
     offset_p = 1 if art_est_cols else 0
     max_p = max(meta["prioridad"] for meta in metas_data) + offset_p
     z_rows = [[Fraction(0)] * n_tot for _ in range(max_p)]
@@ -1009,14 +1144,63 @@ def resolver_programacion_metas(n_vars, metas_data, estruc_data):
     }
 
 # ==============================================================================
-# MENÚ PRINCIPAL (LIMPIO Y DIRECTO)
+# HELPER PARA MOSTRAR NUEVA SOLUCIÓN ÓPTIMA EN SENSIBILIDAD
+# ==============================================================================
+def mostrar_reoptimizacion(obj_t, c_new, A_new, sig_new, b_new, vs_new, titulo_caso):
+    prep_n = preparar_modelo_universal(obj_t, c_new, A_new, sig_new, b_new, vs_new)
+    res_n = resolver_simplex_revisado_2fases(prep_n)
+    st.markdown(f"#### 🔄 Re-optimización Automática ({titulo_caso})")
+    if res_n["estado"] == "no_factible":
+        st.error("❌ Con esta modificación el modelo se vuelve **No Factible**.")
+    elif res_n["estado"] == "no_acotada":
+        st.error("⚠️ Con esta modificación el modelo se vuelve **No Acotado**.")
+    else:
+        st.success(f"🏆 **Nueva Solución Óptima:** $z^*_{{nueva}} = {fmt_frac(res_n['z_opt'])}$")
+        df_new_sol = pd.DataFrame({
+            "Variable": [f"x_{j+1}" for j in range(len(res_n["x_orig_opt"]))],
+            "Nuevo Valor Óptimo": [fmt_frac(v) for v in res_n["x_orig_opt"]]
+        })
+        st.table(df_new_sol)
+
+# ==============================================================================
+# ESTADO INICIAL PERSONALIZABLE POR EL USUARIO
+# ==============================================================================
+if "pl_cfg" not in st.session_state:
+    st.session_state["pl_cfg"] = {
+        "obj": "Maximizar",
+        "n": 3,
+        "m": 3,
+        "c": [3.0, 2.0, 5.0],
+        "A": [[1.0, 2.0, 1.0], [2.0, 0.0, 2.0], [1.0, 4.0, 0.0]],
+        "s": ["<=", "<=", "<="],
+        "b": [430.0, 460.0, 420.0],
+        "vs": [">= 0", ">= 0", ">= 0"],
+        "tag": "init"
+    }
+
+if "metas_cfg" not in st.session_state:
+    st.session_state["metas_cfg"] = {
+        "n": 2,
+        "num_metas": 3,
+        "num_est": 0,
+        "metas": [
+            {"a": [2.0, 4.0], "b": 80.0, "prioridad": 1, "peso_dm": 0.0, "peso_dp": 1.0},
+            {"a": [1.0, 0.0], "b": 10.0, "prioridad": 2, "peso_dm": 30.0, "peso_dp": 0.0},
+            {"a": [30.0, 40.0], "b": 1200.0, "prioridad": 3, "peso_dm": 1.0, "peso_dp": 0.0},
+        ],
+        "est": [],
+        "tag": "init"
+    }
+
+# ==============================================================================
+# MENÚ PRINCIPAL
 # ==============================================================================
 with st.sidebar:
     st.header("🧭 Métodos Disponibles")
     seccion = st.radio(
         "Elige el módulo de trabajo:",
         [
-            "📐 Simplex Revisado y Tabular",
+            "📐 Simplex (Estándar, M Grande, 2 Fases, Revisado)",
             "⚖️ Dualidad, Dual Simplex y Sensibilidad",
             "🎯 Programación de Metas",
             "📊 Método Gráfico (2 Variables)"
@@ -1024,68 +1208,72 @@ with st.sidebar:
     )
 
 # ==============================================================================
-# SECCIÓN 1 Y 2: SIMPLEX REVISADO, TABULAR, DUALIDAD Y SENSIBILIDAD
+# SECCIÓN 1 Y 2: SIMPLEX, M GRANDE, DOS FASES, REVISADO, DUALIDAD Y SENSIBILIDAD
 # ==============================================================================
-if seccion in ["📐 Simplex Revisado y Tabular", "⚖️ Dualidad, Dual Simplex y Sensibilidad"]:
+if seccion in ["📐 Simplex (Estándar, M Grande, 2 Fases, Revisado)", "⚖️ Dualidad, Dual Simplex y Sensibilidad"]:
     with st.sidebar:
         st.markdown("---")
-        st.subheader("📋 Modelos de Ejemplo")
-        preset = st.selectbox(
-            "Cargar plantilla rápida:",
+        st.subheader("⚡ Cargar Plantilla Rápida (Opcional)")
+        preset_sel = st.selectbox(
+            "Selecciona una plantilla:",
             [
-                "Modelo en Blanco",
-                "Producción Estándar (Max, 3 var)",
-                "Dos Fases (Restricciones <= y >=)",
-                "Igualdades y Desigualdades (M Grande)",
-                "Recipientes de Vidrio (Holguras Compl.)",
+                "Simplex Estándar (Max, 3 var)",
+                "M Grande (Igualdades y >=)",
+                "Dos Fases (<= y >=)",
+                "Recipientes de Vidrio (T.H.C.)",
                 "Minimización Dual Simplex (>=)",
                 "Caso No Acotado",
                 "Caso No Factible",
-                "Caso Soluciones Múltiples"
+                "Caso Soluciones Múltiples",
+                "Limpiar en Ceros"
             ]
         )
+        if st.button("📥 Aplicar Plantilla"):
+            presets_map = {
+                "Simplex Estándar (Max, 3 var)": ("Maximizar", 3, 3, [3.0, 2.0, 5.0], [[1.0, 2.0, 1.0], [2.0, 0.0, 2.0], [1.0, 4.0, 0.0]], ["<=", "<=", "<="], [430.0, 460.0, 420.0], [">= 0"] * 3),
+                "M Grande (Igualdades y >=)": ("Maximizar", 2, 3, [4.0, 1.0], [[3.0, 1.0], [4.0, 3.0], [1.0, 2.0]], ["=", ">=", "<="], [3.0, 6.0, 4.0], [">= 0"] * 2),
+                "Dos Fases (<= y >=)": ("Maximizar", 2, 3, [3.0, 5.0], [[1.0, 0.0], [0.0, 1.0], [3.0, 2.0]], ["<=", "<=", ">="], [4.0, 6.0, 18.0], [">= 0"] * 2),
+                "Recipientes de Vidrio (T.H.C.)": ("Maximizar", 4, 3, [6.0, 10.0, 9.0, 20.0], [[4.0, 9.0, 7.0, 10.0], [1.0, 1.0, 3.0, 40.0], [3.0, 4.0, 2.0, 1.0]], ["<=", "<=", "<="], [600.0, 400.0, 500.0], [">= 0"] * 4),
+                "Minimización Dual Simplex (>=)": ("Minimizar", 2, 3, [2.0, 1.0], [[3.0, 1.0], [4.0, 3.0], [1.0, 2.0]], [">=", ">=", ">="], [3.0, 6.0, 3.0], [">= 0"] * 2),
+                "Caso No Acotado": ("Maximizar", 2, 2, [-2.0, 6.0], [[1.0, 1.0], [-1.0, 1.0]], [">=", "<="], [2.0, 1.0], [">= 0"] * 2),
+                "Caso No Factible": ("Maximizar", 2, 2, [2.0, 3.0], [[1.0, 1.0], [1.0, 1.0]], [">=", "<="], [5.0, 2.0], [">= 0"] * 2),
+                "Caso Soluciones Múltiples": ("Maximizar", 2, 3, [3.0, 2.0], [[1.0, 0.0], [0.0, 2.0], [3.0, 2.0]], ["<=", "<=", "<="], [4.0, 12.0, 18.0], [">= 0"] * 2),
+                "Limpiar en Ceros": ("Maximizar", 2, 2, [0.0, 0.0], [[0.0, 0.0], [0.0, 0.0]], ["<=", "<="], [0.0, 0.0], [">= 0", ">= 0"]),
+            }
+            p_obj, p_n, p_m, p_c, p_A, p_s, p_b, p_vs = presets_map[preset_sel]
+            st.session_state["pl_cfg"] = {
+                "obj": p_obj, "n": p_n, "m": p_m, "c": p_c, "A": p_A, "s": p_s, "b": p_b, "vs": p_vs,
+                "tag": f"{preset_sel}_{np.random.randint(10000)}"
+            }
+            st.rerun()
 
-    presets_map = {
-        "Producción Estándar (Max, 3 var)": ("Maximizar", 3, 3, [3.0, 2.0, 5.0], [[1.0, 2.0, 1.0], [2.0, 0.0, 2.0], [1.0, 4.0, 0.0]], ["<=", "<=", "<="], [430.0, 460.0, 420.0], [">= 0"] * 3),
-        "Dos Fases (Restricciones <= y >=)": ("Maximizar", 2, 3, [3.0, 5.0], [[1.0, 0.0], [0.0, 1.0], [3.0, 2.0]], ["<=", "<=", ">="], [4.0, 6.0, 18.0], [">= 0"] * 2),
-        "Igualdades y Desigualdades (M Grande)": ("Maximizar", 2, 3, [4.0, 1.0], [[3.0, 1.0], [4.0, 3.0], [1.0, 2.0]], ["=", ">=", "<="], [3.0, 6.0, 4.0], [">= 0"] * 2),
-        "Recipientes de Vidrio (Holguras Compl.)": ("Maximizar", 4, 3, [6.0, 10.0, 9.0, 20.0], [[4.0, 9.0, 7.0, 10.0], [1.0, 1.0, 3.0, 40.0], [3.0, 4.0, 2.0, 1.0]], ["<=", "<=", "<="], [600.0, 400.0, 500.0], [">= 0"] * 4),
-        "Minimización Dual Simplex (>=)": ("Minimizar", 2, 3, [2.0, 1.0], [[3.0, 1.0], [4.0, 3.0], [1.0, 2.0]], [">=", ">=", ">="], [3.0, 6.0, 3.0], [">= 0"] * 2),
-        "Caso No Acotado": ("Maximizar", 2, 2, [-2.0, 6.0], [[1.0, 1.0], [-1.0, 1.0]], [">=", "<="], [2.0, 1.0], [">= 0"] * 2),
-        "Caso No Factible": ("Maximizar", 2, 2, [2.0, 3.0], [[1.0, 1.0], [1.0, 1.0]], [">=", "<="], [5.0, 2.0], [">= 0"] * 2),
-        "Caso Soluciones Múltiples": ("Maximizar", 2, 3, [3.0, 2.0], [[1.0, 0.0], [0.0, 2.0], [3.0, 2.0]], ["<=", "<=", "<="], [4.0, 12.0, 18.0], [">= 0"] * 2),
-    }
+    cfg = st.session_state["pl_cfg"]
 
-    if preset in presets_map:
-        def_obj, def_n, def_m, def_c, def_A, def_s, def_b, def_vs = presets_map[preset]
-    else:
-        def_obj, def_n, def_m = "Maximizar", 2, 2
-        def_c, def_A, def_s, def_b, def_vs = [0.0, 0.0], [[0.0, 0.0], [0.0, 0.0]], ["<=", "<="], [0.0, 0.0], [">= 0", ">= 0"]
-
-    st.subheader("1️⃣ Ingreso del Modelo (Edita directamente en las tablas)")
+    st.subheader("1️⃣ Configura las Dimensiones y Captura tu Modelo")
     c_cfg = st.columns(4)
-    obj_type = c_cfg[0].selectbox("Objetivo:", ["Maximizar", "Minimizar"], index=0 if def_obj == "Maximizar" else 1)
-    n_vars = c_cfg[1].number_input("Número de variables (n):", min_value=1, max_value=12, value=def_n)
-    m_cons = c_cfg[2].number_input("Número de restricciones (m):", min_value=1, max_value=12, value=def_m)
+    obj_type = c_cfg[0].selectbox("Tipo de Optimización:", ["Maximizar", "Minimizar"], index=0 if cfg["obj"] == "Maximizar" else 1)
+    n_vars = c_cfg[1].number_input("Número de variables (n):", min_value=1, max_value=15, value=int(cfg["n"]), step=1)
+    m_cons = c_cfg[2].number_input("Número de restricciones (m):", min_value=1, max_value=15, value=int(cfg["m"]), step=1)
     metodo_vista = c_cfg[3].selectbox(
-        "Algoritmo principal:",
+        "Método de Solución:",
         [
-            "Dos Fases Revisado (Matricial)",
-            "M Grande Revisado (Matricial)",
-            "M Grande Tabular (aM + b)",
-            "Dos Fases Tabular (w_j - c_j y z_j - c_j)",
+            "Método Simplex Revisado (Matricial)",
+            "Método de la M Grande Revisado (Matricial aM + b)",
+            "Método de la M Grande (Tabular aM + b)",
+            "Método de las Dos Fases (Tabular)",
+            "Método Simplex Estándar (Normal)",
             "Método Dual Simplex"
         ]
     )
 
-    col_in1, col_in2 = st.columns([1.2, 1])
+    col_in1, col_in2 = st.columns([1.25, 1])
 
     with col_in1:
-        st.markdown("**Función Objetivo y Naturaleza de las Variables:**")
+        st.markdown("**Función Objetivo y Condición de Signo de cada Variable:**")
         df_vars_init = pd.DataFrame({
             "Variable": [f"x_{j+1}" for j in range(n_vars)],
-            "Coeficiente c_j": [float(def_c[j]) if j < len(def_c) else 0.0 for j in range(n_vars)],
-            "Condición de signo": [def_vs[j] if j < len(def_vs) else ">= 0" for j in range(n_vars)]
+            "Coeficiente c_j": [float(cfg["c"][j]) if j < len(cfg["c"]) else 0.0 for j in range(n_vars)],
+            "Condición de signo": [cfg["vs"][j] if j < len(cfg["vs"]) else ">= 0" for j in range(n_vars)]
         })
         df_vars_edit = st.data_editor(
             df_vars_init,
@@ -1096,18 +1284,18 @@ if seccion in ["📐 Simplex Revisado y Tabular", "⚖️ Dualidad, Dual Simplex
                 "Coeficiente c_j": st.column_config.NumberColumn(format="%.4f"),
                 "Condición de signo": st.column_config.SelectboxColumn(options=[">= 0", "<= 0", "No restringida"], required=True)
             },
-            key=f"ed_vars_{preset}_{n_vars}"
+            key=f"ed_vars_{cfg['tag']}_{n_vars}"
         )
 
-        st.markdown("**Matriz de Restricciones ($Ax \\; (\\le, \\ge, =) \\; b$):**")
+        st.markdown("**Restricciones Tecnológicas ($Ax \\; (\\le, \\ge, =) \\; b$):**")
         cons_dict = {}
         for j in range(n_vars):
             cons_dict[f"x_{j+1}"] = [
-                float(def_A[i][j]) if (i < len(def_A) and j < len(def_A[i])) else 0.0
+                float(cfg["A"][i][j]) if (i < len(cfg["A"]) and j < len(cfg["A"][i])) else 0.0
                 for i in range(m_cons)
             ]
-        cons_dict["Signo"] = [def_s[i] if i < len(def_s) else "<=" for i in range(m_cons)]
-        cons_dict["Recurso (b_i)"] = [float(def_b[i]) if i < len(def_b) else 0.0 for i in range(m_cons)]
+        cons_dict["Signo"] = [cfg["s"][i] if i < len(cfg["s"]) else "<=" for i in range(m_cons)]
+        cons_dict["Recurso (b_i)"] = [float(cfg["b"][i]) if i < len(cfg["b"]) else 0.0 for i in range(m_cons)]
 
         df_cons_init = pd.DataFrame(cons_dict)
         col_cfg_cons = {f"x_{j+1}": st.column_config.NumberColumn(format="%.4f") for j in range(n_vars)}
@@ -1119,7 +1307,7 @@ if seccion in ["📐 Simplex Revisado y Tabular", "⚖️ Dualidad, Dual Simplex
             hide_index=True,
             use_container_width=True,
             column_config=col_cfg_cons,
-            key=f"ed_cons_{preset}_{n_vars}_{m_cons}"
+            key=f"ed_cons_{cfg['tag']}_{n_vars}_{m_cons}"
         )
 
     c_input = df_vars_edit["Coeficiente c_j"].tolist()
@@ -1134,61 +1322,80 @@ if seccion in ["📐 Simplex Revisado y Tabular", "⚖️ Dualidad, Dual Simplex
 
     if st.button("🚀 Resolver Modelo Paso a Paso", type="primary", use_container_width=True):
         prep = preparar_modelo_universal(obj_type, c_input, A_input, signos_input, b_input, var_signs_input)
-        var_rev = "M Grande Revisado" if metodo_vista == "M Grande Revisado (Matricial)" else "Dos Fases Revisado"
-        res_rev = resolver_simplex_revisado(prep, variante=var_rev)
-        met_tab = "Dos Fases Tabular" if metodo_vista == "Dos Fases Tabular (w_j - c_j y z_j - c_j)" else "M Grande Tabular (aM + b)"
+        res_2f = resolver_simplex_revisado_2fases(prep)
+        res_mgr = resolver_m_grande_revisado_simbolico(prep)
+
+        met_tab = "Dos Fases Tabular" if metodo_vista == "Método de las Dos Fases (Tabular)" else "M Grande Tabular (aM + b)"
         res_tab = resolver_simplex_tabular(prep, metodo_tab=met_tab)
         res_ds = resolver_dual_simplex(obj_type, c_input, A_input, signos_input, b_input)
 
         st.session_state["suite_res"] = {
             "prep": prep,
-            "res_rev": res_rev,
+            "res_2f": res_2f,
+            "res_mgr": res_mgr,
             "res_tab": res_tab,
             "res_ds": res_ds,
+            "metodo_elegido": metodo_vista,
             "orig": (obj_type, c_input, A_input, signos_input, b_input, var_signs_input)
         }
 
     if "suite_res" in st.session_state:
         sr = st.session_state["suite_res"]
         prep = sr["prep"]
-        res = sr["res_rev"]
+        res = sr["res_2f"]
         obj_t, c_o, A_o, sig_o, b_o, vs_o = sr["orig"]
+        m_elegido = sr["metodo_elegido"]
+
+        if m_elegido == "Método Simplex Estándar (Normal)" and prep["necesita_artificiales"]:
+            st.warning("⚠️ Este modelo tiene restricciones ≥, = o b_i < 0 (el origen no pertenece a la región factible), por lo que requiere variables artificiales. Se muestran los resultados con **M Grande** y **Dos Fases**.")
 
         st.markdown("---")
         t1, t2, t3, t4, t5 = st.tabs([
-            "🔄 Simplex Revisado (Paso a Paso)",
+            "🔄 Simplex Revisado (Matricial Paso a Paso)",
             "📊 Tablas Simplex",
             "⚖️ Resultado Final y Modelo Dual",
             "💰 Interpretación Económica (T.H.C.)",
-            "🎛️ Dual Simplex y Sensibilidad"
+            "🎛️ Sensibilidad Completa y Dual Simplex"
         ])
 
+        # ----------------------------------------------------------------------
+        # TAB 1: SIMPLEX REVISADO
+        # ----------------------------------------------------------------------
         with t1:
-            st.subheader("Desarrollo Matricial — Método Simplex Revisado")
-            historial = res["historial"]
+            usar_mgr_vista = "M Grande" in m_elegido
+            tipo_rev_radio = st.radio(
+                "Variante matricial:",
+                ["Método Simplex Revisado (Estándar / Dos Fases)", "Método de la M Grande Revisado (Simbólico aM + b)"],
+                index=1 if usar_mgr_vista else 0,
+                horizontal=True
+            )
+            datos_rev = sr["res_mgr"] if "M Grande" in tipo_rev_radio else sr["res_2f"]
+            historial = datos_rev["historial"]
+
             ver_uno = st.checkbox("Navegar una iteración a la vez", value=False)
             pasos = [historial[st.slider("Selecciona iteración:", 1, len(historial), 1) - 1]] if (ver_uno and len(historial) > 1) else historial
 
             for step in pasos:
-                func_letra = "w" if (res.get("necesita_fase1") and step["fase"] == 1) else "z"
+                es_2f_fase1 = ("Dos Fases" in tipo_rev_radio and datos_rev.get("necesita_fase1") and step["fase"] == 1)
+                func_letra = "w" if es_2f_fase1 else "z"
                 reduc_label = "w_j - c_j" if func_letra == "w" else "z_j - c_j"
-                titulo = f"Fase {step['fase']} — Iteración {step['iter']}" if res.get("necesita_fase1") else f"Iteración {step['iter']}"
+                titulo = f"Fase {step['fase']} — Iteración {step['iter']}" if ("Dos Fases" in tipo_rev_radio and datos_rev.get("necesita_fase1")) else f"Iteración {step['iter']}"
 
                 with st.expander(f"📌 {titulo}", expanded=True):
                     c1, c2 = st.columns(2)
                     with c1:
                         st.markdown("**1. Base actual y Matriz Inversa $B^{-1}$:**")
-                        st.latex(rf"x_B = {str_vec_col_to_latex(step['base_names'])}, \quad x_{{NB}} = {str_vec_col_to_latex(step['nb_names'])}, \quad c_B = {vec_row_to_latex(step['c_B'])}")
+                        st.latex(rf"x_B = {str_vec_col_to_latex(step['base_names'])}, \quad x_{{NB}} = {str_vec_col_to_latex(step['nb_names'])}, \quad c_B = {vec_row_m_to_latex(step['c_B'])}")
                         st.latex(rf"B^{{-1}} = {mat_to_latex(step['B_inv'])}")
                     with c2:
                         st.markdown(f"**2. Solución Básica Actual ($x_B = B^{{-1}}b$):**")
-                        st.latex(rf"x_B = {vec_col_to_latex(step['x_B'])}, \qquad {func_letra} = c_B x_B = {fmt_latex_frac(step['z_val'])}")
+                        st.latex(rf"x_B = {vec_col_to_latex(step['x_B'])}, \qquad {func_letra} = c_B x_B = {fmt_m_latex(*step['z_val'])}")
 
                     st.markdown(f"**3. Criterio de Variable de Entrada (${reduc_label} = c_B B^{{-1}} a_j - c_j$):**")
-                    st.latex(rf"{reduc_label} \text{{ (para }} {', '.join(step['nb_names'])} \text{{)}} = {vec_row_to_latex(step['zj_cj_nb'])}")
+                    st.latex(rf"{reduc_label} \text{{ (para }} {', '.join(step['nb_names'])} \text{{)}} = {vec_row_m_to_latex(step['zj_cj_nb'])}")
 
                     if step["status"] == "optimo_fase":
-                        st.success(f"✅ Criterio de optimalidad alcanzado en esta fase (${func_letra} = {fmt_frac(step['z_val'])}$).")
+                        st.success(f"✅ Criterio de optimalidad alcanzado (${func_letra} = {fmt_m_expr(*step['z_val'])}$).")
                     else:
                         st.markdown(f"**4. Variable de Entrada y Cálculo de Salida:** Entra **${step['enter_name']}$**")
                         st.latex(
@@ -1202,6 +1409,9 @@ if seccion in ["📐 Simplex Revisado y Tabular", "⚖️ Dualidad, Dual Simplex
                             st.markdown(f"**5. Actualización ($B^{{-1}}_{{\\text{{sig}}}} = E B^{{-1}}$):** Sale **${step['leave_name']}$** ($r = {step['leave_row']}$, pivote $= {fmt_latex_frac(step['pivote'])}$)")
                             st.latex(rf"e = {vec_col_to_latex(step['e_col'])}, \quad E = {mat_to_latex(step['E_mat'])}, \quad B^{{-1}}_{{\text{{sig}}}} = {mat_to_latex(step['B_inv_next'])}")
 
+        # ----------------------------------------------------------------------
+        # TAB 2: TABLAS SIMPLEX
+        # ----------------------------------------------------------------------
         with t2:
             st.subheader("Desarrollo Tabular (Eliminación de Gauss-Jordan)")
             for tb in sr["res_tab"]:
@@ -1210,9 +1420,12 @@ if seccion in ["📐 Simplex Revisado y Tabular", "⚖️ Dualidad, Dual Simplex
                 st.table(pd.DataFrame(all_rows, columns=tb["headers"]))
                 st.caption(tb["nota"])
 
+        # ----------------------------------------------------------------------
+        # TAB 3: RESULTADO FINAL Y MODELO DUAL
+        # ----------------------------------------------------------------------
         with t3:
             if res["estado"] == "no_factible":
-                st.error(f"❌ Solución No Factible: al terminar Fase I quedó $w = {fmt_frac(res['w_val'])} > 0$.")
+                st.error(f"❌ Solución No Factible: al terminar queda una variable artificial positiva ($w = {fmt_frac(res['w_val'])} > 0$).")
             elif res["estado"] == "no_acotada":
                 st.error("⚠️ Solución No Acotada: la función objetivo crece/decrece sin límite.")
             else:
@@ -1262,6 +1475,9 @@ if seccion in ["📐 Simplex Revisado y Tabular", "⚖️ Dualidad, Dual Simplex
                     g_opt = sum(to_frac(b_o[i]) * y_orig_opt[i] for i in range(len(b_o)))
                     st.info(f"⚖️ **Dualidad Fuerte:** $z^* = {fmt_frac(res['z_opt'])} = g^* = {fmt_frac(g_opt)}$")
 
+        # ----------------------------------------------------------------------
+        # TAB 4: INTERPRETACIÓN ECONÓMICA (TEOREMA DE HOLGURAS COMPLEMENTARIAS)
+        # ----------------------------------------------------------------------
         with t4:
             if res["estado"] != "optimo":
                 st.warning("Se requiere una solución óptima finita para el análisis económico.")
@@ -1310,92 +1526,213 @@ if seccion in ["📐 Simplex Revisado y Tabular", "⚖️ Dualidad, Dual Simplex
                     thc_p.append({"Variable": f"x_{j+1}", "x_j*": fmt_frac(xj), "Costo Imputado (A^T y*)_j": fmt_frac(costo_imp), "Ganancia/Costo c_j": fmt_frac(cj), "Implicación T.H.C.": caso_p})
                 st.table(pd.DataFrame(thc_p))
 
+        # ----------------------------------------------------------------------
+        # TAB 5: ANÁLISIS DE SENSIBILIDAD COMPLETO + DUAL SIMPLEX
+        # ----------------------------------------------------------------------
         with t5:
-            st.subheader("A) Método Dual Simplex")
-            ds = sr["res_ds"]
-            if not ds["valido"]:
-                st.info(ds["mensaje"])
+            st.subheader("🎛️ Análisis de Sensibilidad y Re-optimización (Todos los Casos)")
+            if res["estado"] != "optimo":
+                st.warning("Para realizar análisis de sensibilidad el modelo base debe tener una solución óptima finita.")
             else:
-                for p_ds in ds["pasos"]:
-                    st.markdown(f"**{p_ds['titulo']}**")
-                    st.table(pd.DataFrame([p_ds["row_z"]] + p_ds["rows"], columns=p_ds["headers"]))
-                    st.caption(p_ds["nota"])
-
-            st.markdown("---")
-            st.subheader("B) Análisis de Sensibilidad (Cambios en b y c)")
-            if res["estado"] == "optimo":
-                col_s1, col_s2 = st.columns(2)
-                with col_s1:
-                    st.markdown("**1. Cambio en Recursos ($b_{\\text{nuevo}}$) — Factibilidad ($x_B = B^{-1} b_{\\text{nuevo}} \\ge 0$):**")
-                    b_new_list = [
-                        st.number_input(f"Nuevo b_{i+1} (actual: {fmt_frac(prep['b_std'][i])})", value=float(prep["b_std"][i]), key=f"sens_b_{i}")
-                        for i in range(prep["m"])
+                caso_sens = st.selectbox(
+                    "Selecciona el cambio post-óptimo a evaluar:",
+                    [
+                        "1. Cambios en el Vector de Recursos (b)",
+                        "2. Cambios en los Coeficientes de Costo (c_j / c_B)",
+                        "3. Cambios en los Coeficientes Tecnológicos (Matriz A)",
+                        "4. Agregar una Nueva Variable (x_{n+1})",
+                        "5. Agregar una Nueva Restricción",
+                        "6. Ver Procedimiento del Método Dual Simplex"
                     ]
-                    if st.button("Evaluar b_nuevo"):
-                        b_new_f = [to_frac(x) for x in b_new_list]
-                        xB_new = mat_vec_mul(res["B_inv_opt"], b_new_f)
+                )
+
+                # CASO 1: CAMBIOS EN b
+                if caso_sens == "1. Cambios en el Vector de Recursos (b)":
+                    st.markdown("**Fórmula:** $x_B = B^{-1} b_{\\text{nuevo}}, \\quad z = c_B B^{-1} b_{\\text{nuevo}}$. Se verifica Factibilidad ($x_B \\ge 0$).")
+                    cols_sb = st.columns(len(b_o))
+                    b_new_orig = [
+                        cols_sb[i].number_input(f"Nuevo b_{i+1} (actual: {fmt_frac(b_o[i])})", value=float(b_o[i]), key=f"sens_b_{i}")
+                        for i in range(len(b_o))
+                    ]
+                    if st.button("Evaluar Cambio en b y Recalcular Óptimo", type="primary"):
+                        b_new_std = [(-to_frac(b_new_orig[i]) if prep["flipped_rows"][i] else to_frac(b_new_orig[i])) for i in range(prep["m"])]
+                        xB_new = mat_vec_mul(res["B_inv_opt"], b_new_std)
                         cB_opt = [res["c_f2"][idx] for idx in res["base_opt"]]
                         z_new = sum(cB_opt[r] * xB_new[r] for r in range(prep["m"]))
+                        st.latex(rf"x_B = B^{{-1}} b_{{nuevo}} = {mat_to_latex(res['B_inv_opt'])} {vec_col_to_latex(b_new_std)} = {vec_col_to_latex(xB_new)}")
                         if all(v >= 0 for v in xB_new):
-                            st.success(f"✅ Mantiene Factibilidad: $x_B = {[fmt_frac(v) for v in xB_new]}$, Nuevo $z^* = {fmt_frac(z_new)}$.")
+                            st.success(f"✅ **Se mantiene la Factibilidad (la base óptima no cambia):** Nuevo $z^* = {fmt_frac(z_new)}$.")
+                            mostrar_reoptimizacion(obj_t, c_o, A_o, sig_o, b_new_orig, vs_o, "Cambio en b")
                         else:
-                            st.error(f"⚠️ Se pierde Factibilidad ($x_B = {[fmt_frac(v) for v in xB_new]}$). Aplicar Dual Simplex.")
+                            st.warning("⚠️ **Se pierde Factibilidad ($x_B$ tiene componentes negativos):** Se aplica **Dual Simplex** para recuperar factibilidad.")
+                            mostrar_reoptimizacion(obj_t, c_o, A_o, sig_o, b_new_orig, vs_o, "Cambio en b (Re-optimizado)")
 
-                with col_s2:
-                    st.markdown("**2. Cambio en Costos ($c_{\\text{nuevo}}$) — Optimalidad ($z_j - c_j$):**")
-                    c_new_list = [
-                        st.number_input(f"Nuevo c_{j+1} (actual: {fmt_frac(prep['c_std'][j])})", value=float(prep["c_std"][j]), key=f"sens_c_{j}")
-                        for j in range(len(prep["var_names"]))
+                # CASO 2: CAMBIOS EN c
+                elif caso_sens == "2. Cambios en los Coeficientes de Costo (c_j / c_B)":
+                    st.markdown("**Fórmula:** $z_j - c_j = c_B B^{-1} a_j - c_j$. Se verifica Optimalidad.")
+                    cols_sc = st.columns(len(c_o))
+                    c_new_orig = [
+                        cols_sc[j].number_input(f"Nuevo c_{j+1} (actual: {fmt_frac(c_o[j])})", value=float(c_o[j]), key=f"sens_c_{j}")
+                        for j in range(len(c_o))
                     ]
-                    if st.button("Evaluar c_nuevo"):
-                        c_new_f = [to_frac(x) for x in c_new_list]
-                        cB_new = [c_new_f[idx] if idx < len(c_new_f) else Fraction(0) for idx in res["base_opt"]]
+                    if st.button("Evaluar Cambio en c y Recalcular Óptimo", type="primary"):
+                        prep_temp = preparar_modelo_universal(obj_t, c_new_orig, A_o, sig_o, b_o, vs_o)
+                        c_new_std = prep_temp["c_std"]
+                        cB_new = [c_new_std[idx] if idx < len(c_new_std) else Fraction(0) for idx in res["base_opt"]]
                         cB_Binv_new = vec_mat_mul(cB_new, res["B_inv_opt"])
                         nb_cols = [j for j in range(len(prep["var_names"])) if j not in res["base_opt"]]
                         rc_new = []
                         for j in nb_cols:
                             col_a = [prep["A_std"][r][j] for r in range(prep["m"])]
-                            rc_new.append((prep["var_names"][j], sum(cB_Binv_new[r] * col_a[r] for r in range(prep["m"])) - c_new_f[j]))
+                            rc_new.append((prep["var_names"][j], sum(cB_Binv_new[r] * col_a[r] for r in range(prep["m"])) - c_new_std[j]))
                         z_new_c = sum(cB_new[r] * res["x_B_opt"][r] for r in range(prep["m"]))
                         ok_opt = all(v >= 0 for _, v in rc_new) if prep["is_max"] else all(v <= 0 for _, v in rc_new)
+
+                        st.markdown("**Nuevos costos reducidos ($z_j - c_j$ de variables no básicas):** " + ", ".join([f"${n}: {fmt_frac(v)}$" for n, v in rc_new]))
                         if ok_opt:
-                            st.success(f"✅ Mantiene Optimalidad: $x^*$ no cambia, Nuevo $z^* = {fmt_frac(z_new_c)}$.")
+                            st.success(f"✅ **Se mantiene la Optimalidad:** Las variables $x^*$ no cambian, Nuevo $z^* = {fmt_frac(z_new_c)}$.")
                         else:
-                            st.error(f"⚠️ Se pierde Optimalidad ($z_j - c_j = {[(n, fmt_frac(v)) for n, v in rc_new]}$). Continuar con Simplex.")
+                            st.warning("⚠️ **Se pierde Optimalidad:** Se continúa iterando con el Método Simplex desde la tabla actual.")
+                            mostrar_reoptimizacion(obj_t, c_new_orig, A_o, sig_o, b_o, vs_o, "Cambio en c (Re-optimizado)")
+
+                # CASO 3: CAMBIOS EN MATRIZ A
+                elif caso_sens == "3. Cambios en los Coeficientes Tecnológicos (Matriz A)":
+                    st.markdown("**Regla:** Si cambia una columna **no básica** $a_j$, se verifica optimalidad ($z_j - c_j = c_B B^{-1} a_j - c_j$). Si cambia una columna **básica**, cambia $B \\to B^{-1}_{\\text{nueva}}$ y pueden afectarse optimalidad, factibilidad o ambas.")
+                    df_A_sens = pd.DataFrame(
+                        {f"x_{j+1}": [float(A_o[i][j]) for i in range(len(b_o))] for j in range(len(c_o))}
+                    )
+                    df_A_sens_edit = st.data_editor(df_A_sens, hide_index=True, use_container_width=True, key="ed_sens_A")
+                    if st.button("Evaluar Cambio en Matriz A y Recalcular Óptimo", type="primary"):
+                        A_new_orig = [[df_A_sens_edit.loc[i, f"x_{j+1}"] for j in range(len(c_o))] for i in range(len(b_o))]
+                        mostrar_reoptimizacion(obj_t, c_o, A_new_orig, sig_o, b_o, vs_o, "Cambio en Coeficientes Tecnológicos A")
+
+                # CASO 4: AGREGAR NUEVA VARIABLE
+                elif caso_sens == "4. Agregar una Nueva Variable (x_{n+1})":
+                    st.markdown("**Fórmula:** Se calcula $z_{\\text{nueva}} - c_{\\text{nueva}} = c_B B^{-1} a_{\\text{nueva}} - c_{\\text{nueva}}$. Si mejora la función objetivo, la nueva variable entra a la base.")
+                    c_nv = st.number_input(f"Costo/Utilidad de la nueva variable (c_{len(c_o)+1}):", value=0.0, key="nv_c")
+                    vs_nv = st.selectbox("Condición de signo de la nueva variable:", [">= 0", "<= 0", "No restringida"], key="nv_vs")
+                    cols_nv = st.columns(len(b_o))
+                    a_nv = [cols_nv[i].number_input(f"Consumo en R{i+1} (a_{i+1},{len(c_o)+1}):", value=0.0, key=f"nv_a_{i}") for i in range(len(b_o))]
+
+                    if st.button("Evaluar Nueva Variable y Recalcular Óptimo", type="primary"):
+                        a_nv_std = [(-to_frac(a_nv[i]) if prep["flipped_rows"][i] else to_frac(a_nv[i])) for i in range(prep["m"])]
+                        c_nv_f = to_frac(c_nv)
+                        if vs_nv == "<= 0":
+                            a_nv_std = [-x for x in a_nv_std]
+                            c_nv_f = -c_nv_f
+                        cB_opt = [res["c_f2"][idx] for idx in res["base_opt"]]
+                        cB_Binv = vec_mat_mul(cB_opt, res["B_inv_opt"])
+                        rc_nv = sum(cB_Binv[r] * a_nv_std[r] for r in range(prep["m"])) - c_nv_f
+
+                        st.latex(rf"z_{{{len(c_o)+1}}} - c_{{{len(c_o)+1}}} = c_B B^{{-1}} a_{{{len(c_o)+1}}} - c_{{{len(c_o)+1}}} = {fmt_latex_frac(rc_nv)}")
+
+                        entra_nv = (prep["is_max"] and rc_nv < 0) or ((not prep["is_max"]) and rc_nv > 0)
+                        if not entra_nv and vs_nv != "No restringida":
+                            st.success(f"✅ **No conviene producir/activar $x_{{{len(c_o)+1}}}$:** Se mantiene la optimalidad ($x_{{{len(c_o)+1}}}^* = 0$, $z^* = {fmt_frac(res['z_opt'])}$).")
+                        else:
+                            st.warning(f"👉 **La nueva variable $x_{{{len(c_o)+1}}}$ entra a la base** porque mejora el valor de $z$.")
+                            c_ext = list(c_o) + [c_nv]
+                            A_ext = [list(A_o[i]) + [a_nv[i]] for i in range(len(b_o))]
+                            vs_ext = list(vs_o) + [vs_nv]
+                            mostrar_reoptimizacion(obj_t, c_ext, A_ext, sig_o, b_o, vs_ext, f"Agregando x_{len(c_o)+1}")
+
+                # CASO 5: AGREGAR NUEVA RESTRICCIÓN
+                elif caso_sens == "5. Agregar una Nueva Restricción":
+                    st.markdown("**Regla:** Se evalúa la solución óptima actual $x^*$ en la nueva restricción. Si la cumple, $x^*$ sigue siendo óptima; si no la cumple, se pierde factibilidad y se aplica **Dual Simplex**.")
+                    cols_nr = st.columns(len(c_o) + 2)
+                    a_nr = [cols_nr[j].number_input(f"Coef. x_{j+1}", value=0.0, key=f"nr_a_{j}") for j in range(len(c_o))]
+                    s_nr = cols_nr[len(c_o)].selectbox("Signo", ["<=", ">=", "="], key="nr_s")
+                    b_nr = cols_nr[len(c_o) + 1].number_input(f"Recurso b_{len(b_o)+1}", value=0.0, key="nr_b")
+
+                    if st.button("Evaluar Nueva Restricción y Recalcular Óptimo", type="primary"):
+                        lhs_val = sum(to_frac(a_nr[j]) * res["x_orig_opt"][j] for j in range(len(c_o)))
+                        b_nr_f = to_frac(b_nr)
+                        cumple = (lhs_val <= b_nr_f) if s_nr == "<=" else ((lhs_val >= b_nr_f) if s_nr == ">=" else (lhs_val == b_nr_f))
+
+                        st.latex(rf"\text{{Evaluación en }} x^*: \quad {fmt_latex_frac(lhs_val)} \; {s_nr} \; {fmt_latex_frac(b_nr_f)}")
+                        if cumple:
+                            st.success(f"✅ **La solución óptima actual $x^*$ satisface la nueva restricción:** No se pierde factibilidad ($z^* = {fmt_frac(res['z_opt'])}$).")
+                        else:
+                            st.warning("⚠️ **La solución óptima actual viola la nueva restricción (se pierde factibilidad):** Se incorpora la restricción y se re-optimiza.")
+                            A_ext_r = [list(r) for r in A_o] + [a_nr]
+                            s_ext_r = list(sig_o) + [s_nr]
+                            b_ext_r = list(b_o) + [b_nr]
+                            mostrar_reoptimizacion(obj_t, c_o, A_ext_r, s_ext_r, b_ext_r, vs_o, f"Agregando R{len(b_o)+1}")
+
+                # CASO 6: DUAL SIMPLEX
+                else:
+                    ds = sr["res_ds"]
+                    if not ds["valido"]:
+                        st.info(ds["mensaje"])
+                    else:
+                        for p_ds in ds["pasos"]:
+                            st.markdown(f"**{p_ds['titulo']}**")
+                            st.table(pd.DataFrame([p_ds["row_z"]] + p_ds["rows"], columns=p_ds["headers"]))
+                            st.caption(p_ds["nota"])
 
 # ==============================================================================
 # SECCIÓN 3: PROGRAMACIÓN DE METAS
 # ==============================================================================
 elif seccion == "🎯 Programación de Metas":
-    st.header("🎯 Programación de Metas (Método Simplex Modificado)")
-    usar_ej_g5 = st.checkbox("Cargar Ejemplo de Cámaras (3 niveles de prioridad)", value=True)
+    with st.sidebar:
+        st.markdown("---")
+        st.subheader("⚡ Plantillas de Metas (Opcional)")
+        if st.button("📥 Cargar Ejemplo de Cámaras (5 metas)"):
+            st.session_state["metas_cfg"] = {
+                "n": 2,
+                "num_metas": 5,
+                "num_est": 0,
+                "metas": [
+                    {"a": [2.0, 4.0], "b": 80.0, "prioridad": 1, "peso_dm": 0.0, "peso_dp": 1.0},
+                    {"a": [3.0, 3.0], "b": 80.0, "prioridad": 1, "peso_dm": 0.0, "peso_dp": 1.0},
+                    {"a": [1.0, 0.0], "b": 10.0, "prioridad": 2, "peso_dm": 30.0, "peso_dp": 0.0},
+                    {"a": [0.0, 1.0], "b": 10.0, "prioridad": 2, "peso_dm": 40.0, "peso_dp": 0.0},
+                    {"a": [30.0, 40.0], "b": 1200.0, "prioridad": 3, "peso_dm": 1.0, "peso_dp": 0.0},
+                ],
+                "est": [],
+                "tag": f"camaras_{np.random.randint(10000)}"
+            }
+            st.rerun()
+        if st.button("🧹 Limpiar Metas en Ceros"):
+            st.session_state["metas_cfg"] = {
+                "n": 2,
+                "num_metas": 2,
+                "num_est": 1,
+                "metas": [
+                    {"a": [0.0, 0.0], "b": 0.0, "prioridad": 1, "peso_dm": 1.0, "peso_dp": 0.0},
+                    {"a": [0.0, 0.0], "b": 0.0, "prioridad": 2, "peso_dm": 0.0, "peso_dp": 1.0},
+                ],
+                "est": [{"a": [0.0, 0.0], "b": 0.0, "signo": "<="}],
+                "tag": f"clean_{np.random.randint(10000)}"
+            }
+            st.rerun()
 
-    if usar_ej_g5:
-        n_m, num_metas, num_est = 2, 5, 0
-        def_metas = [
-            {"a": [2.0, 4.0], "b": 80.0, "prioridad": 1, "peso_dm": 0.0, "peso_dp": 1.0},
-            {"a": [3.0, 3.0], "b": 80.0, "prioridad": 1, "peso_dm": 0.0, "peso_dp": 1.0},
-            {"a": [1.0, 0.0], "b": 10.0, "prioridad": 2, "peso_dm": 30.0, "peso_dp": 0.0},
-            {"a": [0.0, 1.0], "b": 10.0, "prioridad": 2, "peso_dm": 40.0, "peso_dp": 0.0},
-            {"a": [30.0, 40.0], "b": 1200.0, "prioridad": 3, "peso_dm": 1.0, "peso_dp": 0.0},
-        ]
-        def_est = []
-    else:
-        c_g5 = st.columns(3)
-        n_m = c_g5[0].number_input("Variables de decisión (n):", min_value=1, max_value=8, value=2)
-        num_metas = c_g5[1].number_input("Número de metas:", min_value=1, max_value=8, value=2)
-        num_est = c_g5[2].number_input("Restricciones estructurales:", min_value=0, max_value=6, value=0)
-        def_metas = [{"a": [0.0] * n_m, "b": 0.0, "prioridad": i + 1, "peso_dm": 1.0, "peso_dp": 0.0} for i in range(num_metas)]
-        def_est = [{"a": [0.0] * n_m, "b": 0.0, "signo": "<="} for _ in range(num_est)]
+    m_cfg = st.session_state["metas_cfg"]
+
+    st.header("🎯 Programación de Metas (Método Simplex Modificado)")
+    c_g5 = st.columns(3)
+    n_m = c_g5[0].number_input("Número de variables de decisión (n):", min_value=1, max_value=12, value=int(m_cfg["n"]), step=1)
+    num_metas = c_g5[1].number_input("Número de metas:", min_value=1, max_value=12, value=int(m_cfg["num_metas"]), step=1)
+    num_est = c_g5[2].number_input("Restricciones estructurales:", min_value=0, max_value=10, value=int(m_cfg["num_est"]), step=1)
 
     st.subheader("1. Restricciones Meta ($\\sum a_{ij} x_j + d_i^- - d_i^+ = b_i$)")
-    meta_dict = {f"x_{j+1}": [float(def_metas[i]["a"][j]) for i in range(num_metas)] for j in range(n_m)}
-    meta_dict["Meta (b_i)"] = [float(def_metas[i]["b"]) for i in range(num_metas)]
-    meta_dict["Prioridad (P_k)"] = [int(def_metas[i]["prioridad"]) for i in range(num_metas)]
-    meta_dict["Peso d_i⁻"] = [float(def_metas[i]["peso_dm"]) for i in range(num_metas)]
-    meta_dict["Peso d_i⁺"] = [float(def_metas[i]["peso_dp"]) for i in range(num_metas)]
+    meta_dict = {}
+    for j in range(n_m):
+        meta_dict[f"x_{j+1}"] = [
+            float(m_cfg["metas"][i]["a"][j]) if (i < len(m_cfg["metas"]) and j < len(m_cfg["metas"][i]["a"])) else 0.0
+            for i in range(num_metas)
+        ]
+    meta_dict["Meta (b_i)"] = [float(m_cfg["metas"][i]["b"]) if i < len(m_cfg["metas"]) else 0.0 for i in range(num_metas)]
+    meta_dict["Prioridad (P_k)"] = [int(m_cfg["metas"][i]["prioridad"]) if i < len(m_cfg["metas"]) else (i + 1) for i in range(num_metas)]
+    meta_dict["Peso d_i⁻"] = [float(m_cfg["metas"][i]["peso_dm"]) if i < len(m_cfg["metas"]) else 0.0 for i in range(num_metas)]
+    meta_dict["Peso d_i⁺"] = [float(m_cfg["metas"][i]["peso_dp"]) if i < len(m_cfg["metas"]) else 0.0 for i in range(num_metas)]
 
-    df_metas_edit = st.data_editor(pd.DataFrame(meta_dict), hide_index=True, use_container_width=True, key=f"ed_metas_{usar_ej_g5}_{n_m}_{num_metas}")
+    df_metas_edit = st.data_editor(
+        pd.DataFrame(meta_dict),
+        hide_index=True,
+        use_container_width=True,
+        key=f"ed_metas_{m_cfg['tag']}_{n_m}_{num_metas}"
+    )
     metas_cap = [
         {
             "a": [df_metas_edit.loc[i, f"x_{j+1}"] for j in range(n_m)],
@@ -1410,15 +1747,20 @@ elif seccion == "🎯 Programación de Metas":
     est_cap = []
     if num_est > 0:
         st.subheader("2. Restricciones Estructurales ($\\le, \\ge, =$)")
-        est_dict = {f"x_{j+1}": [float(def_est[k]["a"][j]) for k in range(num_est)] for j in range(n_m)}
-        est_dict["Signo"] = [def_est[k].get("signo", "<=") for k in range(num_est)]
-        est_dict["Recurso (b_k)"] = [float(def_est[k]["b"]) for k in range(num_est)]
+        est_dict = {}
+        for j in range(n_m):
+            est_dict[f"x_{j+1}"] = [
+                float(m_cfg["est"][k]["a"][j]) if (k < len(m_cfg["est"]) and j < len(m_cfg["est"][k]["a"])) else 0.0
+                for k in range(num_est)
+            ]
+        est_dict["Signo"] = [m_cfg["est"][k].get("signo", "<=") if k < len(m_cfg["est"]) else "<=" for k in range(num_est)]
+        est_dict["Recurso (b_k)"] = [float(m_cfg["est"][k]["b"]) if k < len(m_cfg["est"]) else 0.0 for k in range(num_est)]
         df_est_edit = st.data_editor(
             pd.DataFrame(est_dict),
             hide_index=True,
             use_container_width=True,
             column_config={"Signo": st.column_config.SelectboxColumn(options=["<=", ">=", "="])},
-            key=f"ed_est_{n_m}_{num_est}"
+            key=f"ed_est_{m_cfg['tag']}_{n_m}_{num_est}"
         )
         est_cap = [
             {
@@ -1453,16 +1795,16 @@ elif seccion == "🎯 Programación de Metas":
 elif seccion == "📊 Método Gráfico (2 Variables)":
     st.header("📊 Método Gráfico y Región Factible (2 Variables)")
     c_g = st.columns(4)
-    g_obj = c_g[0].selectbox("Objetivo:", ["Maximizar", "Minimizar"])
-    c1_g = c_g[1].number_input("Coeficiente c₁:", value=40.0)
-    c2_g = c_g[2].number_input("Coeficiente c₂:", value=30.0)
-    m_g = c_g[3].number_input("Número de restricciones:", min_value=1, max_value=8, value=3)
+    g_obj = c_g[0].selectbox("Tipo de Optimización:", ["Maximizar", "Minimizar"])
+    c1_g = c_g[1].number_input("Coeficiente c₁ (x₁):", value=40.0)
+    c2_g = c_g[2].number_input("Coeficiente c₂ (x₂):", value=30.0)
+    m_g = c_g[3].number_input("Número de restricciones:", min_value=1, max_value=12, value=3, step=1)
 
     df_g_init = pd.DataFrame({
-        "x₁": [4.0, 0.0, 6.0][:m_g] + [1.0] * max(0, m_g - 3),
-        "x₂": [5.0, 1.0, 3.0][:m_g] + [1.0] * max(0, m_g - 3),
+        "x₁": [4.0, 0.0, 6.0][:m_g] + [0.0] * max(0, m_g - 3),
+        "x₂": [5.0, 1.0, 3.0][:m_g] + [0.0] * max(0, m_g - 3),
         "Signo": ["<="] * m_g,
-        "Recurso (b_i)": [200.0, 25.0, 210.0][:m_g] + [10.0] * max(0, m_g - 3)
+        "Recurso (b_i)": [200.0, 25.0, 210.0][:m_g] + [0.0] * max(0, m_g - 3)
     })
     df_g_edit = st.data_editor(
         df_g_init,
@@ -1477,9 +1819,8 @@ elif seccion == "📊 Método Gráfico (2 Variables)":
         s_g = df_g_edit["Signo"].tolist()
         b_g = df_g_edit["Recurso (b_i)"].tolist()
 
-        # Verificar acotamiento con Simplex Revisado
         prep_g = preparar_modelo_universal(g_obj, [c1_g, c2_g], A_g, s_g, b_g, [">= 0", ">= 0"])
-        res_g_check = resolver_simplex_revisado(prep_g)
+        res_g_check = resolver_simplex_revisado_2fases(prep_g)
 
         fig, ax = plt.subplots(figsize=(7, 4.5))
         max_x = max([abs(b_g[i] / A_g[i][0]) for i in range(m_g) if A_g[i][0] != 0] + [10]) * 1.25
